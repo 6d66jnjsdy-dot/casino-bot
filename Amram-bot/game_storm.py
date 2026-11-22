@@ -8,6 +8,8 @@ from core import *
 # Owner:    $stormset on [duration]   /   $stormset off
 #           - with a duration: every player can use the Storm once every STORM_COOLDOWN
 #           - WITHOUT a duration: the Storm never ends and nobody has any limit
+#           $bonusstorm <roulette|mines|mt|gm|all> <@role | money | luck | mult | off>
+#           - decides what a frozen tile / rescue gives in each game. Amounts are random (see CONFIG).
 # Player:   $storm -> press a game button. The player's NEXT normal command of that game ($mines / $mt / $gm /
 #           $roulette) becomes the Storm game. After it, the Storm is locked for 3 hours.
 # The owner never has a limit. Everything you may want to tune is in the CONFIG block below.
@@ -18,34 +20,21 @@ EMOJI.setdefault("ice", "🧊")
 STORM_COOLDOWN = 3 * 3600                          # one Storm game every 3 hours per player
 STORM_LIMITED = {"roulette", "mines", "mt", "gm"}  # games that count for the limit (remove one to make it free)
 
-# Roulette - Frozen Rescue: (weight, kind, label). The bet is ALWAYS returned, the bonus comes on top of it.
-ROUL_RESCUE = [(50, "x2", "Bet doubled"), (30, "cash", "Cash bonus"), (20, "gift", "Random gift")]
+# Bonuses ($bonusstorm). Every value is picked at random inside its range, every time.
+STORM_LUCK_RANGE, STORM_LUCK_SECONDS = (1.1, 2.0), 15 * 60     # luck x1.1 - x2 for 15 minutes, in every game
+STORM_MULT_RANGE, STORM_MULT_SECONDS = (1.1, 2.0), 7 * 60      # win multiplier x1.1 - x2 for 7 minutes, in that game
+STORM_MONEY_RANGE = (0.5, 1.5)                                 # money bonus = bet x (this range)
+# role = the role the owner chose, given permanently
+STORM_BONUS_DEFAULT = {"roulette": "money", "mines": "mult", "mt": "money", "gm": "off"}   # until the owner sets it
+GAME_LABEL = {"roulette": "Roulette", "mines": "Mines", "mt": "Money Tower", "gm": "Gold Mines"}
 
-# Mines Frozen: 3x4 (like $mines), 1 bomb, 2 frozen tiles (always diamonds, each hides a bonus).
+# Mines Frozen: 3x4 (like $mines), 1 bomb, 2 frozen tiles (always diamonds, each gives a bonus).
 # One multiplier per diamond (11). The first 2 are the frozen ones, so they are tiny.
 STORM_MINES_MULT = [1.01, 1.02, 1.05, 1.15, 1.31, 1.53, 1.84, 2.3, 3.07, 4.6, 9.2]
-
-# Money Tower: the small bonus for a frozen bomb, as a fraction of the bet.
-TOWER_FREEZE_BONUS = 0.15
 
 # Gold Mines: 2 bombs become snow tiles (random prize multiplier), 1 more bomb becomes a guaranteed item.
 GM_ICE_MULT = [(1.5, 50), (2.0, 35), (3.0, 15)]
 GM_GUARANTEED = [("stone", 45), ("diamond", 30), ("coin", 15), ("bag", 10)]   # coin and bag are rarer
-
-# Bonus pool for frozen diamonds in Mines: (weight, kind, label, value)
-# "mult"   = multiplier on the player's NEXT normal $mines game (applied to the profit)
-# "cash"   = cash prize, a random fraction of the bet (min, max)
-# "manual" = something the bot cannot give by itself: the owner gets a DM + it is saved in DB["storm_rewards"]
-STORM_REWARDS = [
-    (30, "mult", "x1.2 on your next Mines game", 1.2),
-    (20, "cash", "Cash prize", (0.25, 0.75)),
-    (14, "manual", "Temporary goal", None),
-    (10, "manual", "Private chat for 1 hour", None),
-    (8, "manual", "Private chat for 2 hours", None),
-    (5, "manual", "Private chat for 1 day", None),
-    (2, "manual", "Private chat for 2 days", None),
-    (11, "manual", "Higher streak % for a limited time", None),
-]
 
 # ---------- Storm state ----------
 def storm_active():
@@ -86,8 +75,8 @@ def storm_wait_text(seconds):
     m, s = divmod(r, 60)
     return " ".join(f"{v}{u}" for v, u in ((h, "h"), (m, "m"), (s, "s")) if v) or "0s"
 
-def storm_arm(uid, game, **data):
-    DB.setdefault("storm_armed", {})[str(uid)] = {"game": game, **data}
+def storm_arm(uid, game):
+    DB.setdefault("storm_armed", {})[str(uid)] = {"game": game}
     save()
 
 def storm_armed(uid, game):
@@ -96,48 +85,102 @@ def storm_armed(uid, game):
         return a
     return None
 
-def storm_take_mult(uid, game):
-    d = DB.get("storm_mult", {}).get(str(uid), {})
-    m = d.pop(game, None)
-    if m:
+# ---------- Bonuses ----------
+async def storm_give_role(user, role):
+    try:
+        await user.add_roles(role, reason="Storm bonus")
+    except Exception as ex:
+        print("Storm role failed:", repr(ex))
+
+def storm_timed_mult(uid, game):
+    d = DB.get("storm_mult_t", {}).get(str(uid), {}).get(game)
+    if not d:
+        return 1
+    if time.time() >= d["until"]:
+        DB["storm_mult_t"][str(uid)].pop(game, None)
         save()
-    return m or 1
+        return 1
+    return d["value"]
 
-def storm_reward(user, bet):
-    """Picks one bonus for a frozen diamond. Returns the text shown to the player."""
-    _, kind, label, val = random.choices(STORM_REWARDS, weights=[p[0] for p in STORM_REWARDS])[0]
-    uid = str(user.id)
-    if kind == "cash":
-        amt = max(1, int(bet * random.uniform(*val)))
+def storm_bonus(user, game, bet, scale=1.0):
+    """Gives the bonus the owner chose for this game. Returns (text, cash_given), or None when it is off."""
+    cfg = DB.get("storm_bonus", {}).get(game) or {"type": STORM_BONUS_DEFAULT[game]}
+    kind, uid, now = cfg.get("type"), str(user.id), time.time()
+    if kind == "money":
+        amt = max(1, int(bet * random.uniform(*STORM_MONEY_RANGE) * scale))
         user_data(user.id)["cash"] += amt
-        text = f"{label}: **{fmt(amt)}** {cur()}"
-    elif kind == "mult":
-        d = DB.setdefault("storm_mult", {}).setdefault(uid, {})
-        d["mines"] = max(d.get("mines", 1), val)
-        text = f"**{label}**"
-    else:
-        DB.setdefault("storm_rewards", []).append({"uid": uid, "reward": label, "ts": int(time.time()), "done": False})
-        bg(dm_owner(discord.Embed(color=BLUE, title="Storm reward to give", description=(
-            f"**{user.name}** ({user.id}) won: **{label}**"))))
-        text = f"**{label}** (the staff will give it to you)"
-    save()
-    log_event(user, "Storm | Bonus", text.replace("*", ""), BLUE)
-    return f"{EMOJI['ice']} {text}"
+        save()
+        return f"Money: {fmt(amt)} {cur()}", amt
+    if kind == "luck":
+        v = round(random.uniform(*STORM_LUCK_RANGE), 2)
+        old = DB.setdefault("storm_luck", {}).get(uid)
+        if old and old["until"] > now:
+            v = max(v, old["value"])
+        DB["storm_luck"][uid] = {"value": v, "until": int(now + STORM_LUCK_SECONDS)}
+        save()
+        return f"Luck x{v} for {STORM_LUCK_SECONDS // 60} minutes", 0
+    if kind == "mult":
+        v = round(random.uniform(*STORM_MULT_RANGE), 2)
+        mine = DB.setdefault("storm_mult_t", {}).setdefault(uid, {})
+        old = mine.get(game)
+        if old and old["until"] > now:
+            v = max(v, old["value"])
+        mine[game] = {"value": v, "until": int(now + STORM_MULT_SECONDS)}
+        save()
+        return f"x{v} on {GAME_LABEL[game]} for {STORM_MULT_SECONDS // 60} minutes", 0
+    if kind == "role":
+        guild = getattr(user, "guild", None)
+        role = guild.get_role(cfg.get("role")) if guild else None
+        if role is None:
+            return "Role (not found, tell the staff)", 0
+        bg(storm_give_role(user, role))
+        return f"Role: {role.name}", 0
+    return None
 
-# ---------- Mines: the "next game" multiplier from the Storm is applied here ----------
-_mines_init, _mines_payout = Mines.__init__, Mines.payout
+def bonus_line(res):
+    return [f"{EMOJI['ice']} {res[0]}"] if res else []
 
-def _storm_mines_init(self, user, bet, token=None):
-    _mines_init(self, user, bet, token)
-    self.storm_mult = storm_take_mult(user.id, "mines")       # taken when the game starts (it is for ONE game)
+# ---------- Luck: a player's Storm luck works in every game (the global $luck still works as before) ----------
+_orig_luck = luck_attempts
+
+def _personal_luck(uid):
+    d = DB.get("storm_luck", {}).get(str(uid))
+    if not d:
+        return 1
+    if time.time() >= d["until"]:
+        DB["storm_luck"].pop(str(uid), None)
+        save()
+        return 1
+    v = d["value"]
+    n = int(v)
+    return n + (1 if random.random() < v - n else 0)
+
+def storm_luck_attempts(uid):
+    return max(_orig_luck(uid), _personal_luck(uid))
+
+for _m in list(sys.modules.values()):
+    try:
+        if getattr(_m, "luck_attempts", None) is _orig_luck:
+            _m.luck_attempts = storm_luck_attempts
+    except Exception:
+        pass
+
+# ---------- Timed multipliers: every board game pays them out at cashout ----------
+_bv_payout, _mines_payout = BoardView.payout, Mines.payout
+
+def _storm_bv_payout(self):
+    m = storm_timed_mult(self.user.id, self.multi_key)
+    if m > 1 and self.profit > 0:
+        self.profit = self.profit * m
+    _bv_payout(self)
 
 def _storm_mines_payout(self):
-    m = getattr(self, "storm_mult", 1)
+    m = storm_timed_mult(self.user.id, "mines")
     if m > 1 and self.profit > 0:
         self.profit = self.profit * m
     _mines_payout(self)
 
-Mines.__init__, Mines.payout = _storm_mines_init, _storm_mines_payout
+BoardView.payout, Mines.payout = _storm_bv_payout, _storm_mines_payout
 
 # ---------- shared embed ----------
 def storm_result(view, lost, lines):
@@ -145,17 +188,8 @@ def storm_result(view, lost, lines):
     extra = f"You found {found} {EMOJI['diamond']}\n" + "".join(f"{l}\n" for l in lines)
     return result_embed(view.user, not lost, view.bet if lost else int(view.profit), extra)
 
-class StormMixin:
-    """Frozen diamonds ('ice' tiles) give a bonus the moment they are revealed."""
-    def after(self, kind):
-        if kind == "ice":
-            self.bonus_lines.append(storm_reward(self.user, self.bet))
-
-    def embed(self, lost):
-        return storm_result(self, lost, self.bonus_lines)
-
-# ================= FREEZE PICKER (Mines / Money Tower) =================
-# The chosen tiles are only marked (blue) while the player is choosing. Inside the game NOTHING shows where they are.
+# ================= FREEZE PICKER (Money Tower) =================
+# The chosen tiles are only marked (green) while the player is choosing. Inside the game NOTHING shows where they are.
 class FreezePick(OwnedView):
     touch = True
 
@@ -170,12 +204,11 @@ class FreezePick(OwnedView):
             self.btns.append(b)
             self.add_item(b)
 
-    def embed(self):
-        return discord.Embed(color=BLUE, description=(
-            f"**{self.ttl}**\n\nYou bet **{fmt(self.bet)}** {cur()}.\n\n{self.hint}"))
+    def text(self):
+        return f"**{self.user.name}'s Game**\n{self.ttl}. {self.hint}"
 
     def mark(self, i, on):
-        self.btns[i].style = discord.ButtonStyle.primary if on else discord.ButtonStyle.secondary
+        self.btns[i].style = discord.ButtonStyle.success if on else discord.ButtonStyle.secondary
 
     def pick(self, i):
         async def cb(interaction):
@@ -208,7 +241,7 @@ class FreezePick(OwnedView):
         save()
         log_money(self.user, "STORM | TIMEOUT", f"Bet of {fmt(self.bet)} {cur()} was returned", YELLOW)
         if self.message:
-            await self.message.edit(embed=discord.Embed(description="Timed out, your bet was returned.", color=RED), view=None)
+            await self.message.edit(content="Timed out, your bet was returned.", view=None)
 
 async def start_picker(ctx, amount, usage, game, ttl, hint, cols, rows, same_row, launch):
     bet = await take_bet(ctx, amount, usage, track=True)
@@ -217,7 +250,7 @@ async def start_picker(ctx, amount, usage, game, ttl, hint, cols, rows, same_row
     storm_mark(ctx.author.id, game)
     view = FreezePick(ctx.author, bet, str(ctx.message.id), ttl, hint, cols, rows, same_row, launch)
     try:
-        view.message = await ctx.reply(embed=view.embed(), view=view, mention_author=False)
+        view.message = await ctx.reply(content=view.text(), view=view, mention_author=False)
     except Exception:
         cancel_game(ctx.author, view.token, bet)
         raise
@@ -235,49 +268,142 @@ async def start_storm_board(ctx, cls, amount, usage, game):
         raise
 
 # ================= 💣 MINES FROZEN =================
-class StormMines(StormMixin, BoardView):
-    cols = 3                         # 3 columns x 4 rows = 12 tiles, like $mines
+# Looks exactly like $mines (same box, same colours, same result card).
+# The player first picks 2 tiles in a box of the same look, then the normal Mines box opens.
+class StormMines(Mines):
     game_name = "Storm Mines"
-    multi_key = "mines"
-
-    @property
-    def header(self):
-        return f"**{self.user.name}'s Game**"
 
     def __init__(self, user, bet, token, frozen):
         self.frozen, self.bonus_lines = set(frozen), []
-        super().__init__(user, bet, token)
+        old = BUILDERS["mines"]
+        BUILDERS["mines"] = self.storm_board          # Mines.__init__ takes its board from here
+        try:
+            super().__init__(user, bet, token)
+        finally:
+            BUILDERS["mines"] = old
 
-    def make_board(self):
-        board = ["diamond"] * 12
+    def storm_board(self):
+        board = ["diamond"] * 12                      # 3x4 like $mines: 1 bomb, 2 frozen diamonds, 9 diamonds
         board[random.choice([i for i in range(12) if i not in self.frozen])] = "bomb"   # never under a freeze
         for i in self.frozen:
             board[i] = "ice"
         return board
 
-    def luck_pool(self, idx):
-        return [i for i in super().luck_pool(idx) if i not in self.frozen]
-
-    def earn(self, kind):
+    def earn(self):
         n = min(len(self.revealed), len(STORM_MINES_MULT))
-        self.profit = self.bet * (STORM_MINES_MULT[n - 1] - 1)
+        self.profit = self.bet * (STORM_MINES_MULT[n - 1] - 1) if n else 0
 
-async def _launch_mines(pick, interaction, picks):
-    game = StormMines(pick.user, pick.bet, pick.token, picks)
-    game.message = interaction.message
-    await interaction.response.edit_message(content=game.header, embed=None, view=game)
+    def reveal(self, i):
+        super().reveal(i)
+        if self.board[i] == "ice":
+            self.bonus_lines += bonus_line(storm_bonus(self.user, "mines", self.bet))
+
+    def luck_fix(self, idx):
+        if self.board[idx] != "bomb":
+            return False
+        pool = [i for i in range(len(self.board)) if i not in self.revealed and i != idx and i not in self.frozen]
+        for _ in range(luck_attempts(self.user.id) - 1):
+            if not pool:
+                return False
+            j = random.choice(pool)
+            if self.board[j] != "bomb":
+                self.board[idx], self.board[j] = self.board[j], "bomb"
+                return True
+        return False
+
+    def show_result(self, lost):
+        amt = self.bet if lost else int(self.profit)
+        line = f"- You Lost {fmt(amt)}!" if lost else f"+ You Won {fmt(amt)}!"
+        found = sum(1 for i in self.revealed if self.board[i] != "bomb")
+        cash = user_data(self.user.id)["cash"]
+        bonus = "".join(f"{l}\n" for l in self.bonus_lines)
+        text = (f"**{self.user.name}**\n## Result\nYou found {found} {EMOJI['diamond']}\n{bonus}"
+                f"```diff\n{line}\n```\nYou now have {fmt(cash)} {cur()}.")
+        head = discord.ui.Section(discord.ui.TextDisplay(text),
+                                  accessory=discord.ui.Thumbnail(self.user.display_avatar.url))
+        self.clear_items()
+        self.add_item(discord.ui.Container(head, accent_colour=RED if lost else GREEN))
+
+class MinesPick(discord.ui.LayoutView):
+    def __init__(self, user, bet, token):
+        super().__init__(timeout=60)
+        self.user, self.bet, self.token = user, bet, token
+        self.picks, self.launched, self.message = [], False, None
+        self.btns = [self._tile(i) for i in range(12)]
+        rows = [discord.ui.ActionRow(*self.btns[i:i + 3]) for i in range(0, 12, 3)]
+        self.add_item(discord.ui.Container(
+            discord.ui.TextDisplay(f"**{user.name}'s Game**\nChoose 2 tiles to freeze. They are safe diamonds that give a bonus."),
+            discord.ui.Separator(spacing=discord.SeparatorSpacing.small),
+            *rows,
+            accent_colour=MINES_COLOR))
+
+    def _tile(self, idx):
+        b = discord.ui.Button(style=discord.ButtonStyle.secondary, label=EMPTY)
+
+        async def cb(interaction):
+            await self.choose(interaction, idx)
+        b.callback = cb
+        return b
+
+    async def interaction_check(self, interaction):
+        if interaction.user.id == self.user.id or may_play(interaction, self.user.id):
+            return True
+        await interaction.response.send_message("This is not your game!", ephemeral=True)
+        return False
+
+    async def choose(self, interaction, idx):
+        if self.launched or idx in self.picks:
+            if not interaction.response.is_done():
+                await interaction.response.defer()
+            return
+        self.picks.append(idx)
+        self.btns[idx].style = discord.ButtonStyle.success
+        if len(self.picks) < 2:
+            return await interaction.response.edit_message(view=self)
+        self.launched = True
+        self.stop()
+        try:
+            game = StormMines(self.user, self.bet, self.token, self.picks)
+            game.message = interaction.message
+            await interaction.response.edit_message(view=game)
+        except Exception:
+            cancel_game(self.user, self.token, self.bet)
+            raise
+
+    async def on_timeout(self):
+        if self.launched:
+            return
+        pending_done(self.token)
+        user_data(self.user.id)["cash"] += self.bet
+        save()
+        log_money(self.user, "STORM | TIMEOUT", f"Bet of {fmt(self.bet)} {cur()} was returned", YELLOW)
+        if self.message:
+            self.clear_items()
+            self.add_item(discord.ui.Container(discord.ui.TextDisplay("Timed out, your bet was returned."), accent_colour=RED))
+            await self.message.edit(view=self)
+
+async def start_mines_pick(ctx, amount, usage):
+    bet = await take_bet(ctx, amount, usage, track=True)
+    if not bet:
+        return
+    storm_mark(ctx.author.id, "mines")
+    view = MinesPick(ctx.author, bet, str(ctx.message.id))
+    try:
+        view.message = await ctx.reply(view=view, mention_author=False)
+    except Exception:
+        cancel_game(ctx.author, view.token, bet)
+        raise
 
 # ================= 🥶 MONEY TOWER FROZEN =================
-class StormTower(StormMixin, MoneyTower):
+class StormTower(MoneyTower):
     game_name = "Storm Money Tower"
 
     def __init__(self, user, bet, token, frozen):
-        self.frozen, self.rows_done, self.extra, self.bonus_lines = set(frozen), 0, 0, []
+        self.frozen, self.rows_done, self.bonus_lines = set(frozen), 0, []
         super().__init__(user, bet, token)
 
     def recalc(self):
-        base = self.bet * (MT_MULT[self.climbed - 1] - 1) if self.climbed else 0
-        self.profit = base + self.extra
+        self.profit = self.bet * (MT_MULT[self.climbed - 1] - 1) if self.climbed else 0
         self.profit_btn.label = f"Profit: {fmt(self.profit)}"
 
     def reveal(self, i):
@@ -296,12 +422,9 @@ class StormTower(StormMixin, MoneyTower):
         """A frozen bomb: nothing is lost, the row gives no multiplier, only a small bonus."""
         t = self.tiles[i]
         self.revealed.add(i)
-        t.disabled, t.emoji, t.style = True, EMOJI["ice"], discord.ButtonStyle.primary
+        t.disabled, t.emoji, t.style = True, EMOJI["ice"], discord.ButtonStyle.success
         self.rows_done += 1
-        bonus = max(1, int(self.bet * TOWER_FREEZE_BONUS))
-        self.extra += bonus
-        self.bonus_lines.append(f"{EMOJI['ice']} Frozen bomb: +{fmt(bonus)} {cur()}")
-        self.recalc()
+        self.bonus_lines += bonus_line(storm_bonus(self.user, "mt", self.bet, scale=0.5))
 
     async def click(self, interaction, idx):
         if not interaction.response.is_done():
@@ -320,7 +443,7 @@ class StormTower(StormMixin, MoneyTower):
         await self.push(interaction)
 
     def embed(self, lost):
-        lines = "" if lost else "".join(f"{l}\n" for l in self.bonus_lines)
+        lines = "".join(f"{l}\n" for l in self.bonus_lines)
         return result_embed(self.user, not lost, self.bet if lost else int(self.profit),
                             f"You climbed {self.rows_done} rows.\n{lines}")
 
@@ -334,7 +457,7 @@ class StormGM(GoldMines):
     game_name = "Storm Gold Mines"
 
     def __init__(self, user, bet, token=None):
-        self.ice_hits = []
+        self.ice_hits, self.bonus_lines = [], []
         super().__init__(user, bet, token)
 
     def make_board(self):
@@ -349,20 +472,17 @@ class StormGM(GoldMines):
             m = random.choices([m for m, _ in GM_ICE_MULT], weights=[w for _, w in GM_ICE_MULT])[0]
             self.ice_hits.append(m)
             self.profit += self.bet * (m - 1)
+            self.bonus_lines += bonus_line(storm_bonus(self.user, "gm", self.bet))
         else:
             super().earn(kind)
 
     def embed(self, lost):
-        return storm_result(self, lost, [f"{EMOJI['ice']} Snow tile: x{m}" for m in self.ice_hits])
+        return storm_result(self, lost, [f"{EMOJI['ice']} Snow tile: x{m}" for m in self.ice_hits] + self.bonus_lines)
 
 # ================= 🎰 ROULETTE - FROZEN RESCUE (the normal 30 second round) =================
-# A Storm bet is a normal roulette bet (same round, same 30 seconds) that carries "frozen" numbers.
+# A Storm bet is a normal roulette bet (same round, same 30 seconds) that carries 2 RANDOM "frozen" numbers.
+# If the bet loses and the ball lands on a frozen number: the bet is returned + the bonus the owner chose.
 # This runner replaces run_roulette (patched below), it behaves exactly like the original for normal bets.
-def rescue_bonus(bet):
-    _, kind, label = random.choices(ROUL_RESCUE, weights=[p[0] for p in ROUL_RESCUE])[0]
-    extra = {"x2": bet, "cash": int(bet * random.uniform(0.25, 0.75)), "gift": int(bet * random.uniform(1.0, 2.0))}[kind]
-    return max(1, extra), label
-
 async def storm_run_roulette(cid, rnd):
     try:
         await asyncio.sleep(max(0, rnd["end"] - time.time()))
@@ -374,31 +494,44 @@ async def storm_run_roulette(cid, rnd):
             if any(b["pick"][1](winner) for b in bets):
                 break
             winner = random.randint(0, 36)
+        for uid in {b["user"].id for b in bets}:                 # a player's Storm luck: extra tries for his own bets
+            tries = _personal_luck(uid)
+            mine = [b for b in bets if b["user"].id == uid]
+            for _ in range(tries - 1):
+                if any(b["pick"][1](winner) for b in mine):
+                    break
+                winner = random.randint(0, 36)
         color_name = roul_color(winner)
         lines = []
         for b in bets:
             hit = b["pick"][1](winner)
             fr = b.get("frozen")
             rescued = (not hit) and bool(fr) and winner in fr
-            extra = 0
+            bonus_cash, bonus_text = 0, ""
             if hit:
                 win = b["per"] * b["pick"][2]
             elif rescued:
-                extra, _ = rescue_bonus(b["per"])
-                win = b["per"] + extra
+                win = b["per"]                                   # the bet is returned
+                res = storm_bonus(b["user"], "roulette", b["per"])
+                if res:
+                    bonus_text, bonus_cash = res
             else:
                 win = 0
             net = win - b["per"]
             if hit and net > 0:
                 win += multi_extra("roulette", net)
                 net = win - b["per"]
+                m = storm_timed_mult(b["user"].id, "roulette")
+                if m > 1:
+                    win += int(net * (m - 1))
+                    net = win - b["per"]
             DB.get("pending", {}).pop(b["token"], None)
             user_data(b["user"].id)["cash"] += win
-            log_game(b["user"], "Storm Roulette" if fr else "roulette", b["per"], net)
+            log_game(b["user"], "Storm Roulette" if fr else "roulette", b["per"], net + bonus_cash)
             if hit:
                 lines.append(f"🏆 {b['user'].mention} Won - {fmt(win)} {cur()}")
             elif rescued:
-                lines.append(f"🧊 {b['user'].mention} Frozen Rescue - {fmt(win)} {cur()}")
+                lines.append(f"🧊 {b['user'].mention} Frozen Rescue - bet returned" + (f", {bonus_text}" if bonus_text else ""))
             else:
                 lines.append(f"❌ {b['user'].mention} Lost")
         save()
@@ -428,10 +561,7 @@ def install_storm_hooks():
 
     async def mines_hook(ctx, amount: str = None):
         if ctx.prefix.lower() != "s$" and storm_armed(ctx.author.id, "mines"):
-            return await start_picker(
-                ctx, amount, "mines <amount | half | all>", "mines", "Choose 2 tiles to freeze",
-                "Frozen tiles are safe diamonds and each hides a bonus. The bomb is somewhere else.",
-                3, 4, False, _launch_mines)
+            return await start_mines_pick(ctx, amount, "mines <amount | half | all>")
         return await o_mines(ctx, amount)
 
     async def gm_hook(ctx, amount: str = None):
@@ -444,17 +574,15 @@ def install_storm_hooks():
             return await start_picker(
                 ctx, amount, "mt <amount | half | all>", "mt", "Choose 2 tiles in one row to freeze",
                 "The bottom row is the first row. If the bomb is under a frozen tile, you keep climbing "
-                "without a multiplier and get a small bonus.", 3, 5, True, _launch_tower)
+                "without a multiplier and get a bonus.", 3, 5, True, _launch_tower)
         return await o_mt(ctx, amount)
 
     async def roul_hook(ctx, amount: str = None, *, picks: str = None):
-        arm = storm_armed(ctx.author.id, "roulette")
-        if not arm:
+        if not storm_armed(ctx.author.id, "roulette"):
             return await o_roul(ctx, amount, picks=picks)
-        nums = arm["frozen"]
         choices = roul_pick_list(picks) or []
-        if any(c[0].isdigit() and int(c[0]) in nums for c in choices):
-            return await reply(ctx, "You can't bet on a number you froze.", RED)
+        taken = {int(c[0]) for c in choices if c[0].isdigit()}      # never freeze a number the player bet on
+        nums = random.sample([n for n in range(37) if n not in taken], 2)
         await o_roul(ctx, amount, picks=picks)
         base = str(ctx.message.id)
         rnd = ROUNDS.get(ctx.channel.id)
@@ -472,34 +600,41 @@ except Exception as _ex:
     print("Storm: could not install command hooks:", repr(_ex))
 
 # ================= PANEL ($storm) =================
-STORM_GAMES = (("roulette", "🎰", "Roulette", "$roulette <amount> <bet>"),
-               ("mines", "💣", "Mines", "$mines <amount>"),
-               ("mt", "🥶", "Money Tower", "$mt <amount>"),
-               ("gm", "⛏️", "Gold Mines", "$gm <amount>"))
+STORM_GAMES = (("roulette", "🎰", "Roulette", "$roulette <amount> <bet>", "two frozen numbers can save your bet"),
+               ("mines", "💣", "Mines", "$mines <amount>", "freeze 2 tiles, each hides a bonus"),
+               ("mt", "🥶", "Money Tower", "$mt <amount>", "freeze 2 tiles in one row"),
+               ("gm", "⛏️", "Gold Mines", "$gm <amount>", "snow tiles instead of bombs"))
+STORM_ACCENT = 0x8FD3F4
 
-class FreezeNumbers(discord.ui.Modal, title="Roulette - Frozen Rescue"):
-    nums = discord.ui.TextInput(label="Freeze 2 numbers (0-36)", placeholder="3 7", max_length=12)
-
-    def __init__(self, panel):
-        super().__init__()
-        self.panel = panel
-
-    async def on_submit(self, interaction):
-        found = [int(x) for x in re.findall(r"\d+", str(self.nums.value))]
-        if len(found) != 2 or found[0] == found[1] or any(n > 36 for n in found):
-            return await interaction.response.send_message("Choose 2 different numbers between 0 and 36.", ephemeral=True)
-        await self.panel.arm(interaction, "roulette", frozen=found)
-
-class StormPanel(OwnedView):
-    touch = False
-
+class StormPanel(discord.ui.LayoutView):
     def __init__(self, user):
         super().__init__(timeout=120)
         self.user, self.message = user, None
-        for key, emoji, label, _ in STORM_GAMES:
-            b = discord.ui.Button(style=discord.ButtonStyle.primary, label=label, emoji=emoji)
+        buttons = []
+        for key, emoji, label, _, _ in STORM_GAMES:
+            b = discord.ui.Button(style=discord.ButtonStyle.success, label=label, emoji=emoji)
             b.callback = self.opener(key)
-            self.add_item(b)
+            buttons.append(b)
+        games = "\n".join(f"{e} **{l}**  -  {d}" for _, e, l, _, d in STORM_GAMES)
+        status = ("✅ Your Storm is ready. After you play it, the next one opens in 3 hours."
+                  if storm_limited(user.id) else "✨ No limits for you right now.")
+        head = discord.ui.Section(
+            discord.ui.TextDisplay("## ❄️ The Storm\nPick a game. Your next one turns into a frozen Storm game with a surprise inside."),
+            accessory=discord.ui.Thumbnail(user.display_avatar.url))
+        self.add_item(discord.ui.Container(
+            head,
+            discord.ui.Separator(spacing=discord.SeparatorSpacing.small),
+            discord.ui.TextDisplay(games),
+            discord.ui.Separator(spacing=discord.SeparatorSpacing.small),
+            discord.ui.ActionRow(*buttons),
+            discord.ui.TextDisplay(status),
+            accent_colour=STORM_ACCENT))
+
+    async def interaction_check(self, interaction):
+        if interaction.user.id == self.user.id:
+            return True
+        await interaction.response.send_message("This is not your panel!", ephemeral=True)
+        return False
 
     def opener(self, game):
         async def cb(interaction):
@@ -509,23 +644,20 @@ class StormPanel(OwnedView):
             if left:
                 return await interaction.response.send_message(
                     f"You can use the Storm again in {storm_wait_text(left)}.", ephemeral=True)
-            if game == "roulette":
-                return await interaction.response.send_modal(FreezeNumbers(self))
-            await self.arm(interaction, game)
+            storm_arm(self.user.id, game)
+            self.stop()
+            _, emoji, name, cmd, _ = next(g for g in STORM_GAMES if g[0] == game)
+            self.clear_items()
+            self.add_item(discord.ui.Container(
+                discord.ui.TextDisplay(f"## {emoji} {name} is ready\nYour next `{cmd}` is the Storm game. Good luck! ❄️"),
+                accent_colour=GREEN))
+            await interaction.response.edit_message(view=self)
         return cb
-
-    async def arm(self, interaction, game, **data):
-        storm_arm(self.user.id, game, **data)
-        self.stop()
-        name, cmd = next((l, c) for k, _, l, c in STORM_GAMES if k == game)
-        extra = f" Frozen numbers: **{data['frozen'][0]}, {data['frozen'][1]}**." if game == "roulette" else ""
-        await interaction.response.edit_message(view=None, embed=make_embed(
-            self.user, f"**{name}** is ready.{extra}\nYour next `{cmd}` is the Storm game.", BLUE))
 
     async def on_timeout(self):
         if self.message:
             try:
-                await self.message.edit(view=None)
+                await self.message.delete()
             except discord.HTTPException:
                 pass
 
@@ -538,9 +670,7 @@ async def storm(ctx):
     if left:
         return await reply(ctx, f"You can use the Storm again in **{storm_wait_text(left)}**.", RED)
     view = StormPanel(ctx.author)
-    view.message = await ctx.reply(embed=make_embed(
-        ctx.author, "**Storm**\nChoose a game. Your next game of that type will be a Storm game.", BLUE),
-        view=view, mention_author=False)
+    view.message = await ctx.reply(view=view, mention_author=False)
 
 @bot.command(name="stormset", usage="stormset <on [duration] | off>")
 async def stormset(ctx, mode: str = None, *, duration: str = None):
@@ -561,3 +691,42 @@ async def stormset(ctx, mode: str = None, *, duration: str = None):
         return await reply(ctx, "Storm is OFF.", BLUE)
     state = f"ON ({fmt_left(DB['storm']['until'])})" if storm_active() else "OFF"
     await reply(ctx, f"Storm is **{state}**. Usage: `$stormset on [duration]` / `$stormset off`", BLUE)
+
+BONUS_GAMES = {"roulette": "roulette", "רולטה": "roulette", "mines": "mines", "מיינס": "mines",
+               "mt": "mt", "tower": "mt", "moneytower": "mt", "gm": "gm", "goldmines": "gm", "all": "all", "הכל": "all"}
+BONUS_TYPES = {"money": "money", "כסף": "money", "luck": "luck", "מזל": "luck", "mult": "mult", "multiplier": "mult",
+               "הכפלה": "mult", "off": "off", "none": "off", "כבוי": "off"}
+BONUS_USAGE = "bonusstorm <roulette | mines | mt | gm | all> <@role | money | luck | mult | off>"
+
+def bonus_text(game):
+    cfg = DB.get("storm_bonus", {}).get(game) or {"type": STORM_BONUS_DEFAULT[game]}
+    k = cfg["type"]
+    if k == "role":
+        return f"<@&{cfg['role']}> (permanent)"
+    return {"money": f"money (bet x{STORM_MONEY_RANGE[0]}-{STORM_MONEY_RANGE[1]})",
+            "luck": f"luck x{STORM_LUCK_RANGE[0]}-{STORM_LUCK_RANGE[1]} for {STORM_LUCK_SECONDS // 60} minutes",
+            "mult": f"win multiplier x{STORM_MULT_RANGE[0]}-{STORM_MULT_RANGE[1]} for {STORM_MULT_SECONDS // 60} minutes",
+            "off": "off"}[k]
+
+@bot.command(name="bonusstorm", aliases=["bonutstorm", "bstorm"], usage=BONUS_USAGE)
+async def bonusstorm(ctx, game: str = None, *, what: str = None):
+    if ctx.author.id not in OWNER_IDS:
+        return
+    g = BONUS_GAMES.get((game or "").lower())
+    if game is None or g is None:
+        rows = "\n".join(f"**{GAME_LABEL[k]}**: {bonus_text(k)}" for k in GAME_LABEL)
+        return await ctx.reply(embed=make_embed(ctx.author, f"**Storm bonuses**\n{rows}\n\nUsage: `${BONUS_USAGE}`", BLUE),
+                               mention_author=False, allowed_mentions=discord.AllowedMentions.none())
+    if ctx.message.role_mentions:
+        cfg = {"type": "role", "role": ctx.message.role_mentions[0].id}
+    else:
+        kind = BONUS_TYPES.get((what or "").strip().lower())
+        if kind is None:
+            return await reply(ctx, f"Usage: `${BONUS_USAGE}`", RED)
+        cfg = {"type": kind}
+    for k in (GAME_LABEL if g == "all" else [g]):
+        DB.setdefault("storm_bonus", {})[k] = dict(cfg)
+    save()
+    shown = "all games" if g == "all" else GAME_LABEL[g]
+    await ctx.reply(embed=make_embed(ctx.author, f"**{shown}** now gives: {bonus_text(g if g != 'all' else 'roulette')}", GREEN),
+                    mention_author=False, allowed_mentions=discord.AllowedMentions.none())
