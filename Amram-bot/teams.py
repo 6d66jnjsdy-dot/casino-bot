@@ -858,6 +858,31 @@ async def s_panel(i: discord.Interaction):
     tm()["guild"] = i.guild_id
     await i.response.send_message(**panel_kwargs())
 
+# regular command for owners, works in ANY room: $panel
+@bot.listen("on_message")
+async def tm_panel_msg(message):
+    if message.author.bot or message.author.id not in OWNER_IDS or not message.guild:
+        return
+    txt = message.content.strip().lower()
+    if txt == "$sync":      # owner only: re-register the slash command in this server and show the error if it fails
+        try:
+            bot.tree.copy_global_to(guild=message.guild)
+            cmds = await bot.tree.sync(guild=message.guild)
+            await message.channel.send(f"✅ סונכרנו {len(cmds)} פקודות סלאש. אם עדיין לא רואים, צריך לרענן את דיסקורד.")
+        except discord.Forbidden:
+            await message.channel.send("❌ לבוט אין הרשאה לפקודות סלאש. צריך להזמין אותו מחדש עם scope בשם applications.commands (Developer Portal > OAuth2 > URL Generator).")
+        except Exception as ex:
+            await message.channel.send(f"❌ הסנכרון נכשל: `{ex!r}`"[:1900])
+        return
+    if txt in ("$panel", "$פאנל"):
+        day()
+        tm()["guild"] = message.guild.id
+        await message.channel.send(**panel_kwargs())
+        try:
+            await message.delete()
+        except Exception:
+            pass
+
 _tm_ready = False
 
 async def tm_ready():
@@ -867,10 +892,12 @@ async def tm_ready():
     _tm_ready = True
     await loaded.wait()
     bot.add_view(MainPanel())
-    try:
-        await bot.tree.sync()
-    except Exception as ex:
-        print("slash sync failed:", repr(ex))
+    for g in list(bot.guilds):      # per-server sync shows up right away
+        try:
+            bot.tree.copy_global_to(guild=g)
+            await bot.tree.sync(guild=g)
+        except Exception as ex:
+            print("slash sync failed:", g.id, repr(ex))
 
 bot.add_listener(tm_ready, "on_ready")
 
