@@ -1,4 +1,4 @@
-import discord, random, re, sys, time, datetime
+import discord, os, random, re, sys, time, datetime
 from discord import app_commands
 from core import *
 # ================= TEAM MISSIONS =================
@@ -462,13 +462,11 @@ async def h_chal(i):
     await eph(i, text, "אתגר שבועי")
 
 # ---------- the public panel ----------
-PANEL = [("create", "יצירת קבוצה", 0, h_create), ("team", "הקבוצה שלי", 0, h_team), ("leave", "עזיבת קבוצה", 0, h_leave),
-         ("missions", "משימות יומיות", 1, h_missions), ("top", "מובילים", 1, h_top),
-         ("shop", "חנות קבוצתית", 1, h_shop), ("chal", "אתגר שבועי", 1, h_chal)]
+BANNER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "banner.png")
 
 class TmBtn(discord.ui.Button):
-    def __init__(self, key, label, row, handler):
-        super().__init__(label=label, style=GREY, row=row, custom_id=f"tm:{key}")
+    def __init__(self, key, label, emoji, handler):
+        super().__init__(label=label, emoji=emoji, style=GREY, custom_id=f"tm:{key}")
         self.handler = handler
 
     async def callback(self, i):
@@ -476,15 +474,49 @@ class TmBtn(discord.ui.Button):
         tm()["guild"] = i.guild_id
         await self.handler(i)
 
+# הכפתורים שנפתחים אחרי לחיצה על "עוד"
+MORE = [("team", "הקבוצה שלי", "👥", h_team), ("top", "מובילים", "🏆", h_top),
+        ("shop", "חנות קבוצתית", "🛒", h_shop), ("leave", "עזיבת קבוצה", "🚪", h_leave)]
+
+class MoreView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+        for p in MORE:
+            self.add_item(TmBtn(*p))
+
+async def h_more(i):
+    await i.response.send_message(view=MoreView(), ephemeral=True)
+
+PANEL = [("create", "יצירת קבוצה", "➕", h_create), ("missions", "משימות יומיות", "📋", h_missions),
+         ("chal", "אתגר שבועי", "🔥", h_chal), ("more", "עוד", "📂", h_more)]
+
 class MainPanel(discord.ui.View):
     def __init__(self):
         super().__init__(timeout=None)
         for p in PANEL:
             self.add_item(TmBtn(*p))
 
+PANEL_TEXT = """אספו את החבר׳ה, עושים משימות ביחד ומטפסים לראש הטבלה 💪
+
+➕ **יצירת קבוצה** - פותחים קבוצה ומזמינים עד {max} חברים
+📋 **משימות יומיות** - משימות חדשות כל יום, כסף ונקודות על כל אחת
+🔥 **אתגר שבועי** - מטרה אחת גדולה לכל הקבוצה, שווה מאוד
+
+**ובכפתור 📂 עוד:**
+👥 **הקבוצה שלי** - מי איתכם וכמה נקודות יש
+🏆 **מובילים** - מי שולט החודש (ל-3 הראשונות יש פרסים)
+🛒 **חנות קבוצתית** - המנהל קונה בונוסים עם הנקודות
+🚪 **עזיבת קבוצה** - נמאס? יוצאים בלחיצה"""
+
 def panel_kwargs():
-    e = emb("משימות קבוצתיות", "פותחים קבוצה, עושים משימות ואוספים נקודות.\nהמשימות מתחלפות כל יום בחצות.")
-    return {"embed": e, "view": MainPanel()}
+    e = emb("משימות קבוצתיות", PANEL_TEXT.format(max=TM_MAX))
+    kw = {"embed": e, "view": MainPanel()}
+    if os.path.isfile(BANNER):
+        e.set_image(url="attachment://banner.png")
+        kw["file"] = discord.File(BANNER, filename="banner.png")
+    else:
+        print("banner not found:", BANNER)
+    return kw
 
 # ---------- owner slash commands ----------
 Ch = app_commands.Choice
@@ -664,6 +696,7 @@ async def tm_ready():
     _tm_ready = True
     await loaded.wait()
     bot.add_view(MainPanel())
+    bot.add_view(MoreView())
     for g in list(bot.guilds):
         try:
             bot.tree.copy_global_to(guild=g)
