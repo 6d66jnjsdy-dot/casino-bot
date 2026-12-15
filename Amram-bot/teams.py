@@ -143,7 +143,7 @@ def reward_text(k, v, m):
     if k == "luck":
         return f"🍀 מזל x{v:g} ל-{m} דק׳"
     if k == "boost":
-        return f"💸 כסף כפול ל-{m} דק׳" if v == 100 else f"📈 +{v:g}% רווח ל-{m} דק׳"
+        return f"💸 כסף כפול ל-{m} דק׳" if v == 100 else f"📈 רווח x{1 + v / 100:g} ל-{m} דק׳"
     if k == "cb":
         return f"🛡️ החזר {v:g}% מהפסד ל-{m} דק׳"
     if k == "role":
@@ -414,16 +414,26 @@ async def h_leave(i):
         return await eph(i, "אין לך קבוצה.")
     await eph(i, f"לעזוב את **{t['name']}**?", view=LeaveView())
 
+def bar(have, need, size=10):
+    full = int(size * have / need) if need else size
+    return "🟩" * full + "⬛" * (size - full)
+
 async def h_missions(i):
     T = day()
     u = str(i.user.id)
     done, prog = T["done"].get(u, []), T["prog"].get(u, {})
-    lines = []
-    for m in T["missions"]:
+    e = discord.Embed(title="📋 המשימות של היום", color=TM_COLOR,
+                      description="עושים משימות, הנקודות הולכות לקבוצה.\nהמשימות מתחלפות כל יום בחצות.")
+    if not T["missions"]:
+        e.description = "אין משימות היום."
+    for m in T["missions"][:25]:
         ok = m["id"] in done
         have = m["n"] if ok else min(prog.get(m["id"], 0), m["n"])
-        lines.append(f"{'✅' if ok else '▫️'} **{m['t']}**  `{fmt(have)}/{fmt(m['n'])}`\n{rew_text(m)}")
-    await eph(i, "\n\n".join(lines) or "אין משימות היום.", "משימות היום")
+        e.add_field(name=f"{'✅' if ok else '🎯'} {m['t']}",
+                    value=f"{bar(have, m['n'])}  `{fmt(have)}/{fmt(m['n'])}`\n{rew_text(m)}", inline=False)
+    done_n = sum(1 for m in T["missions"] if m["id"] in done)
+    e.set_footer(text=f"הושלמו {done_n} מתוך {len(T['missions'])}")
+    await i.response.send_message(embed=e, ephemeral=True)
 
 async def h_top(i):
     month = day()["month"]
@@ -433,38 +443,73 @@ async def h_top(i):
     prizes = " / ".join(fmt(p) for p in MONTH_PRIZES)
     await eph(i, ("\n\n".join(lines) or "אין קבוצות עדיין.") + f"\n\nפרסים בסוף החודש: {prizes}", "מובילים")
 
-class ShopBtn(discord.ui.Button):
-    def __init__(self, idx, it):
-        super().__init__(label=it["n"][:80], style=GREY)
-        self.idx, self.name = idx, it["n"]
+KIND_EMOJI = {"luck": "🍀", "boost": "📈", "cb": "🛡️", "cash": "💰", "role": "🎭"}
 
-    async def callback(self, i):
-        items = shop_items()
-        tid, t = user_team(i.user.id)
+def shop_embed(t, sel=None, note=None):
+    items = shop_items()
+    e = discord.Embed(title="🛒 חנות קבוצתית", color=TM_COLOR)
+    e.description = f"⭐ **לקבוצה יש {t.get('pts', 0)} נקודות**\nבוחרים פריט מהרשימה ולוחצים על קנייה."
+    if note:
+        e.description = note + "\n\n" + e.description
+    for n, it in enumerate(items[:25]):
+        mark = "👉 " if n == sel else ""
+        e.add_field(name=f"{mark}{it.get('e') or KIND_EMOJI.get(it['k'], '🎁')} {it['n']}  ·  ⭐ {it['p']}",
+                    value=reward_text(it["k"], it["v"], it["m"]), inline=False)
+    if not items:
+        e.description = "החנות ריקה."
+    return e
+
+class ShopView(discord.ui.View):
+    def __init__(self, t):
+        super().__init__(timeout=180)
+        self.sel = None
+        self.build(t)
+
+    def build(self, t):
+        self.clear_items()
+        items = shop_items()[:25]
+        if not items:
+            return
+        opts = [discord.SelectOption(label=it["n"][:100], value=str(n), emoji=it.get("e") or KIND_EMOJI.get(it["k"], "🎁"),
+                                     description=f"⭐ {it['p']}  ·  {reward_text(it['k'], it['v'], it['m'])}"[:100],
+                                     default=(n == self.sel)) for n, it in enumerate(items)]
+        sel = discord.ui.Select(placeholder="בחר פריט...", options=opts, row=0)
+        sel.callback = self.on_select
+        self.add_item(sel)
+        buy = discord.ui.Button(label="קנייה", emoji="🛒", style=discord.ButtonStyle.success, row=1)
+        buy.callback = self.on_buy
+        self.add_item(buy)
+
+    async def on_select(self, i):
+        self.sel = int(i.data["values"][0])
+        _, t = user_team(i.user.id)
         if not t:
             return await eph(i, "רק מי שבקבוצה יכול לקנות.")
-        if self.idx >= len(items) or items[self.idx]["n"] != self.name:
-            return await eph(i, "החנות השתנתה, תפתח אותה שוב.")
-        it = items[self.idx]
+        self.build(t)
+        await i.response.edit_message(embed=shop_embed(t, self.sel), view=self)
+
+    async def on_buy(self, i):
+        tid, t = user_team(i.user.id)
+        items = shop_items()
+        if not t:
+            return await eph(i, "רק מי שבקבוצה יכול לקנות.")
+        if self.sel is None or self.sel >= len(items):
+            return await eph(i, "קודם בוחרים פריט מהרשימה.")
+        it = items[self.sel]
         if t.get("pts", 0) < it["p"]:
             return await eph(i, f"חסרות נקודות ({t.get('pts', 0)}/{it['p']}).")
         t["pts"] -= it["p"]
         apply_shop(t, it)
         save()
-        await eph(i, f"**{it['n']}**\n{reward_text(it['k'], it['v'], it['m'])}", "נקנה")
+        note = f"✅ **{i.user.display_name}** קנה **{it['n']}**\n{reward_text(it['k'], it['v'], it['m'])}"
+        self.build(t)
+        await i.response.edit_message(embed=shop_embed(t, self.sel, note), view=self)
 
 async def h_shop(i):
     _, t = user_team(i.user.id)
-    lines = [f"**{it['n']}**  ⭐ {it['p']}\n{reward_text(it['k'], it['v'], it['m'])}" for it in shop_items()]
-    view = None
-    if t and lines:
-        view = discord.ui.View(timeout=180)
-        for n, it in enumerate(shop_items()[:25]):
-            view.add_item(ShopBtn(n, it))
-    text = "\n\n".join(lines) or "החנות ריקה."
-    if t:
-        text += f"\n\nיש לכם ⭐ {t.get('pts', 0)}"
-    await eph(i, text, "חנות קבוצתית", view)
+    view = ShopView(t) if shop_items() else None
+    await i.response.send_message(embed=shop_embed(t), view=view, ephemeral=True) if view else \
+        await i.response.send_message(embed=shop_embed(t), ephemeral=True)
 
 async def h_chal(i):
     c = chal()
@@ -621,10 +666,9 @@ def parse_mission(text):
              "rob": "שדוד שחקנים בהצלחה {n} פעמים"}[kind]
     return kind, "", n, label
 
-def parse_prize(text):
+def parse_prize(text, role_id=None):
     """מחזיר (cash, points, bonus) או None אם לא הבין."""
-    role = re.search(r"<@&(\d+)>", text)
-    t = norm(re.sub(r"<@&\d+>", " ", text.lower()))
+    t = norm(text.lower())
 
     def take(pat):
         nonlocal t
@@ -634,24 +678,37 @@ def parse_prize(text):
         return m
 
     num_ = r"(\d+(?:\.\d+)?)"
-    mins = take(num_ + r" *(?:דק\w*)")
+    LUCK, MULTI = r"luck|מזל", r"multi|מולטי|כפל"
+    mins = take(num_ + r" *(?:דק\w*|min\w*)")
     minutes = int(float(mins[1])) if mins else 30
     if not 1 <= minutes <= 1440:
         return None
-    pm = take(num_ + r" *(?:נקוד\w*|נק\b)") or take(r"(?:נקודות) *" + num_)
+    pm = take(num_ + r" *(?:נקוד\w*|נק\b|pts|points?)") or take(r"(?:נקודות|points?) *" + num_)
     points = int(float(pm[1])) if pm else 0
     bonuses = []
-    if role:
-        bonuses.append(["role", int(role[1]), 0])
-    if take(r"כסף כפול|דאבל"):
+    if role_id:
+        bonuses.append(["role", int(role_id), 0])
+    if take(r"כסף כפול|דאבל|double"):
         bonuses.append(["boost", 100, minutes])
-    if re.search("מזל", t):
-        v = take(r"(?:x|פי) *" + num_) or take(r"מזל *" + num_)
-        take("מזל")
-        value = float(v[1]) if v else 2.0
+    has_luck, has_multi = re.search(LUCK, t), re.search(MULTI, t)
+    lv = take(num_ + r" *(?:" + LUCK + ")") or take("(?:" + LUCK + r") *" + num_) if has_luck else None
+    mv = take(num_ + r" *(?:" + MULTI + ")") or take("(?:" + MULTI + r") *" + num_) if has_multi else None
+    if has_luck and not lv:
+        lv = take(r"(?:x|פי) *" + num_) if not has_multi else None
+    if has_multi and not mv:
+        mv = take(r"(?:x|פי) *" + num_)
+    if has_luck:
+        take(LUCK)
+        value = float(lv[1]) if lv else 2.0
         if value <= 1:
             return None
         bonuses.append(["luck", value, minutes])
+    if has_multi:
+        take(MULTI)
+        value = float(mv[1]) if mv else 2.0
+        if value <= 1:
+            return None
+        bonuses.append(["boost", round((value - 1) * 100, 2), minutes])
     pct = take(num_ + r" *(?:%|אחוז\w*)")
     if pct:
         bonuses.append(["cb" if take("ביטוח|החזר") else "boost", float(pct[1]), minutes])
@@ -663,23 +720,11 @@ def parse_prize(text):
         return None
     return cash, points, bonuses[0] if bonuses else None
 
+PRIZE_HELP = ("דוגמאות לפרס:\n• מיליון ו-20 נקודות\n• 1.5luck ל-20 דקות (מזל פי 1.5)\n• 1.5multi ל-30 דקות (רווח פי 1.5)\n"
+              "• כסף כפול ל-15 דקות\n• 500 אלף\n• ביטוח 15%\nאפשר בונוס אחד בלבד.")
+
 # ---------- owner slash commands ----------
 Ch = app_commands.Choice
-BONUS = [Ch(name="מזל", value="luck"), Ch(name="כסף כפול", value="double"), Ch(name="רווח באחוזים", value="boost"),
-         Ch(name="ביטוח הפסדים", value="cb"), Ch(name="רול", value="role"), Ch(name="מזומן", value="cash")]
-def make_bonus(kind, value, minutes, role):
-    """None = no bonus, False = bad input."""
-    if not kind:
-        return None
-    k = kind.value
-    if k == "role":
-        return ["role", role.id, 0] if role else False
-    if k == "double":
-        return ["boost", 100, minutes]
-    if value <= (1 if k == "luck" else 0):
-        return False
-    return [k, int(value), 0] if k == "cash" else [k, value, minutes]
-
 async def not_owner(i):
     if i.user.id in OWNER_IDS:
         tm()["guild"] = i.guild_id
@@ -689,18 +734,18 @@ async def not_owner(i):
 
 @bot.tree.command(name="קביעת-משימות", description="כותבים במילים מה המשימה ומה הפרס")
 @app_commands.describe(משימה="מה צריך לעשות? למשל: לשדוד עשר מיליון עצם",
-                       פרס="מה מקבלים? למשל: חצי מיליון, 20 נקודות, כסף כפול 15 דקות")
-async def s_mission(i: discord.Interaction, משימה: str, פרס: str):
+                       פרס="מה מקבלים? למשל: חצי מיליון ו-20 נקודות, 1.5luck 20 דקות, 1.5multi",
+                       רול="רול שיינתן כפרס (לא חובה)")
+async def s_mission(i: discord.Interaction, משימה: str, פרס: str, רול: discord.Role = None):
     if await not_owner(i):
         return
     T = day()
-    mis, prize = parse_mission(משימה), parse_prize(פרס)
+    mis, prize = parse_mission(משימה), parse_prize(פרס, רול.id if רול else None)
     if not mis:
         return await eph(i, "לא הבנתי את **המשימה**. כותבים פעולה ומספר אחד, למשל:\n"
                             "• לשדוד 10 מיליון עצם\n• לנצח 5 פעמים בבלאק ג'ק\n• להמר חצי מיליון\n• לעבוד 3 פעמים")
     if not prize:
-        return await eph(i, "לא הבנתי את **הפרס**. אפשר כסף, נקודות ובונוס אחד, למשל:\n"
-                            "• מיליון ו-20 נקודות\n• 500 אלף, מזל פי 2 ל-20 דקות\n• 30 נקודות, 25% רווח")
+        return await eph(i, "לא הבנתי את **הפרס**.\n" + PRIZE_HELP)
     if len(T["custom"]) >= 25:
         return await eph(i, "יש כבר 25 משימות, תמחק אחת.")
     k, g, n, label = mis
@@ -733,16 +778,21 @@ async def ac_mission(i, current):
     return [c for c in out if current in c.name][:25]
 
 @bot.tree.command(name="קביעת-חנות", description="הוספה או עדכון של פריט בחנות")
-@app_commands.choices(בונוס=BONUS)
-@app_commands.describe(מחיר="בנקודות קבוצה", ערך="מזל: 2 | אחוזים: 25 | מזומן: סכום")
+@app_commands.describe(שם="השם שיופיע בחנות", מחיר="כמה נקודות קבוצה זה עולה",
+                       פרס="מה מקבלים? למשל: 1.5luck 30 דקות, 1.5multi 20 דקות, כסף כפול, 3 מיליון",
+                       רול="רול שיינתן כפרס (לא חובה)")
 async def s_shop(i: discord.Interaction, שם: app_commands.Range[str, 1, 40], מחיר: app_commands.Range[int, 1, 1000000],
-                 בונוס: app_commands.Choice[str], ערך: float = 0.0,
-                 דקות: app_commands.Range[int, 1, 1440] = 30, רול: discord.Role = None):
+                 פרס: str, רול: discord.Role = None):
     if await not_owner(i):
         return
-    x = make_bonus(בונוס, ערך, דקות, רול)
-    if not x:
-        return await eph(i, "הערך של הבונוס לא תקין.")
+    r = parse_prize(פרס, רול.id if רול else None)
+    if not r or r[1]:
+        return await eph(i, "לא הבנתי את **הפרס** (בחנות אין נקודות כפרס).\n" + PRIZE_HELP)
+    cash, _, x = r
+    if x is None:
+        x = ["cash", cash, 0]
+    elif cash:
+        return await eph(i, "בפריט אחד אפשר או כסף או בונוס, לא שניהם.")
     items = shop_items()
     it = {"e": "", "n": שם, "p": מחיר, "k": x[0], "v": x[1], "m": x[2]}
     old = next((n for n, o in enumerate(items) if o["n"] == שם), None)
