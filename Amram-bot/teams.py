@@ -12,8 +12,8 @@ CHAL_PTS, CHAL_CASH = 250, 5_000_000
 POOL = [
     ("play",  "play",  "",              10,        "שחק {n} משחקים",                 300_000, 10, None),
     ("win",   "win",   "",              5,         "נצח {n} משחקים",                 600_000, 15, ("boost", 10, 15)),
-    ("bet",   "bet",   "",              5_000_000, "הימר בסך הכל {n}",               500_000, 15, None),
-    ("profit","profit","",              3_000_000, "הרוויח {n} רווח נקי",            1_000_000, 20, ("luck", 1.5, 20)),
+    ("bet",   "bet",   "",              5_000_000, "הימר בסך הכל {n} עצם",           500_000, 15, None),
+    ("profit","profit","",              3_000_000, "הרוויח {n} עצם רווח נקי",        1_000_000, 20, ("luck", 1.5, 20)),
     ("mines", "gplay", "mines",         4,         "שחק {n} משחקי Mines",            400_000, 10, None),
     ("bj",    "gwin",  "blackjack",     3,         "נצח {n} משחקי בלאק ג'ק",         700_000, 15, None),
     ("slots", "gplay", "slots",         8,         "סובב את הסלוטס {n} פעמים",       400_000, 10, None),
@@ -151,8 +151,14 @@ def reward_text(k, v, m):
     return f"💰 {fmt(v)}"
 
 def rew_text(m):
-    bonus = f" · {reward_text(*m['x'])}" if m.get("x") else ""
-    return f"💰 {fmt(m['cash'])} · ⭐ {m['pts']}{bonus}"
+    parts = []
+    if m["cash"]:
+        parts.append(f"💰 {fmt(m['cash'])} עצם")
+    if m["pts"]:
+        parts.append(f"⭐ {m['pts']} נקודות")
+    if m.get("x"):
+        parts.append(reward_text(*m["x"]))
+    return "🎁 **פרס:** " + " · ".join(parts)
 
 async def give_role(uid, rid):
     try:
@@ -233,6 +239,7 @@ def on_game(user, g, bet, net):
     if g.startswith("rob"):
         if net > 0:
             advance(uid, "rob", 1)
+            advance(uid, "robsum", net)
         return
     advance(uid, "play", 1, g)
     if net > 0:
@@ -345,7 +352,7 @@ class InviteView(discord.ui.View):
         t["members"].append(i.user.id)
         T["ut"][str(i.user.id)] = self.tid
         save()
-        await i.response.edit_message(embed=emb("הצטרפת", f"אתה בקבוצה **{t['name']}**."), view=None)
+        await i.response.edit_message(embed=emb("הצטרפת", "הצטרפת אלינו יא חתיכת זבל"), view=None)
 
     @discord.ui.button(label="לא", style=GREY)
     async def no(self, i, b):
@@ -523,15 +530,143 @@ def panel_kwargs():
     img = discord.File(io.BytesIO(base64.b64decode(BANNER_B64)), filename="banner.jpg")
     return {"embed": e, "view": MainPanel(), "file": img}
 
+# ---------- free text (Hebrew) ----------
+NUMS = {w: v for v, ws in {
+    1: "אחד אחת", 2: "שתיים שתים שניים שני שתי פעמיים", 3: "שלוש שלושה שלושת", 4: "ארבע ארבעה ארבעת",
+    5: "חמש חמישה חמשת", 6: "שש שישה ששת", 7: "שבע שבעה שבעת", 8: "שמונה שמונת", 9: "תשע תשעה תשעת",
+    10: "עשר עשרה עשרת", 20: "עשרים", 30: "שלושים", 40: "ארבעים", 50: "חמישים", 60: "שישים", 70: "שבעים",
+    80: "שמונים", 90: "תשעים", 100: "מאה", 200: "מאתיים"}.items() for w in ws.split()}
+SCALES = {w: v for v, ws in {1_000: "אלף אלפים k K", 1_000_000: "מיליון מליון מיליונים מליונים m M",
+                             1_000_000_000: "מיליארד מליארד b B"}.items() for w in ws.split()}
+
+def norm(text):
+    """'עשר מיליון וחצי' -> '10500000' (שאר המילים נשארות)."""
+    text = re.sub(r"(?<=\d),(?=\d{3})", "", text)
+    text = text.replace("חצי שעה", "30 דקות").replace("רבע שעה", "15 דקות")
+    text = re.sub(r"(?<!\S)(ל?)שעה(?!\S)", r"\1 60 דקות", text)
+    toks = re.findall(r"\d+(?:\.\d+)?|[^\W\d_]+(?:['׳][^\W\d_]*)*|[^\w\s]", text)
+
+    def bare(w):
+        if w.startswith("ו") and (w[1:] in NUMS or w[1:] in SCALES or w[1:] in ("חצי", "מאות", "אלפיים")):
+            return w[1:]
+        return w
+
+    out, total, cur, last, on = [], 0.0, 0.0, 0, False
+    for n, raw in enumerate(toks + [""]):
+        w = bare(raw)
+        nxt = bare(toks[n + 1]) if n + 1 < len(toks) else ""
+        if re.fullmatch(r"\d+(?:\.\d+)?", w):
+            cur += float(w)
+        elif w in NUMS:
+            cur += NUMS[w]
+        elif w == "מאות" and on:
+            cur = cur * 100
+        elif w == "אלפיים":
+            total, last = total + 2000, 1000
+        elif w in SCALES and (on or w.lower() not in ("k", "m", "b")):
+            last = SCALES[w]
+            total, cur = total + (cur or 1) * last, 0
+        elif w == "חצי" and (on or nxt in SCALES):
+            if not cur and last and nxt not in SCALES:
+                total += last / 2
+            else:
+                cur += 0.5
+        else:
+            if on:
+                v = total + cur
+                out.append(str(int(v)) if v == int(v) else str(v))
+                total, cur, last, on = 0.0, 0.0, 0, False
+            if raw:
+                out.append(raw)
+            continue
+        on = True
+    return " ".join(out)
+
+def num(text):
+    found = re.findall(r"\d+(?:\.\d+)?", norm(text))
+    return int(float(found[0])) if len(found) == 1 else None
+
+GAME_WORDS = [(r"גולד ?מיינס|gold ?mines|\bgm\b", "gm", "גולד מיינס"), (r"מיינס|מוקשים|mines", "mines", "מיינס"),
+              (r"בלאק|blackjack|\bbj\b", "blackjack", "בלאק ג'ק"), (r"סלוט|slots?", "slots", "סלוטס"),
+              (r"רולט|roulette", "roulette", "רולטה"), (r"פוקר|poker", "poker", "פוקר"),
+              (r"מגדל|money ?tower", "money tower", "מגדל הכסף"), (r"תרנגול|chicken", "chicken fight", "קרב תרנגולים"),
+              (r"עץ או פלי|heads", "heads or tail", "עץ או פלי"), (r"גבוה|higher", "higher or lower", "גבוה או נמוך"),
+              (r"שוד בנק|heist", "heist", "שוד בנק")]
+
+def parse_mission(text):
+    """מחזיר (kind, game, target, label) או None אם לא הבין."""
+    t = norm(text.lower())
+    game = name = ""
+    for pat, g, he in GAME_WORDS:
+        if re.search(pat, t):
+            game, name, t = g, he, re.sub(pat, " ", t)
+            break
+    found = re.findall(r"\d+(?:\.\d+)?", t)
+    if len(found) != 1:
+        return None
+    n = int(float(found[0]))
+    kind = next((k for k, pat in (
+        ("rob", r"שדוד|שוד|גנוב|גניב|\brob"), ("crime", r"פשע|פשוע|crime"), ("work", r"עבוד|עבד|work"),
+        ("bet", r"המר|הימר|הימור|\bbet"), ("profit", r"רוויח|רווח|profit"), ("win", r"נצח|ניצח|\bwin"),
+        ("play", r"שחק|משחק|סובב|סיבוב|play")) if re.search(pat, t)), "play" if game else None)
+    if not kind or n <= 0 or (game and kind not in ("play", "win")):
+        return None
+    if kind == "rob" and (n >= 1000 or re.search(r"עצם|עצמות|כסף", t)):
+        return "robsum", "", n, "שדוד {n} עצם משחקנים"
+    if game:
+        label = f"שחק {{n}} פעמים ב{name}" if kind == "play" else f"נצח {{n}} פעמים ב{name}"
+        return "g" + kind, game, n, label
+    label = {"play": "שחק {n} משחקים", "win": "נצח {n} משחקים", "bet": "הימר בסך הכל {n} עצם",
+             "profit": "הרוויח {n} עצם רווח נקי", "work": "עבוד {n} פעמים", "crime": "בצע {n} פשעים",
+             "rob": "שדוד שחקנים בהצלחה {n} פעמים"}[kind]
+    return kind, "", n, label
+
+def parse_prize(text):
+    """מחזיר (cash, points, bonus) או None אם לא הבין."""
+    role = re.search(r"<@&(\d+)>", text)
+    t = norm(re.sub(r"<@&\d+>", " ", text.lower()))
+
+    def take(pat):
+        nonlocal t
+        m = re.search(pat, t)
+        if m:
+            t = t[:m.start()] + " " + t[m.end():]
+        return m
+
+    num_ = r"(\d+(?:\.\d+)?)"
+    mins = take(num_ + r" *(?:דק\w*)")
+    minutes = int(float(mins[1])) if mins else 30
+    if not 1 <= minutes <= 1440:
+        return None
+    pm = take(num_ + r" *(?:נקוד\w*|נק\b)") or take(r"(?:נקודות) *" + num_)
+    points = int(float(pm[1])) if pm else 0
+    bonuses = []
+    if role:
+        bonuses.append(["role", int(role[1]), 0])
+    if take(r"כסף כפול|דאבל"):
+        bonuses.append(["boost", 100, minutes])
+    if re.search("מזל", t):
+        v = take(r"(?:x|פי) *" + num_) or take(r"מזל *" + num_)
+        take("מזל")
+        value = float(v[1]) if v else 2.0
+        if value <= 1:
+            return None
+        bonuses.append(["luck", value, minutes])
+    pct = take(num_ + r" *(?:%|אחוז\w*)")
+    if pct:
+        bonuses.append(["cb" if take("ביטוח|החזר") else "boost", float(pct[1]), minutes])
+    rest = re.findall(r"\d+(?:\.\d+)?", t)
+    if len(rest) > 1 or len(bonuses) > 1 or points > 1_000_000:
+        return None
+    cash = int(float(rest[0])) if rest else 0
+    if not (cash or points or bonuses):
+        return None
+    return cash, points, bonuses[0] if bonuses else None
+
 # ---------- owner slash commands ----------
 Ch = app_commands.Choice
 BONUS = [Ch(name="מזל", value="luck"), Ch(name="כסף כפול", value="double"), Ch(name="רווח באחוזים", value="boost"),
          Ch(name="ביטוח הפסדים", value="cb"), Ch(name="רול", value="role"), Ch(name="מזומן", value="cash")]
-KINDS = [Ch(name=n, value=v) for n, v in (("שחק", "play"), ("נצח", "win"), ("הימור", "bet"), ("רווח", "profit"),
-                                          ("עבודה", "work"), ("פשע", "crime"), ("שוד", "rob"))]
-GAMES = [Ch(name=g, value=g) for g in ("mines", "blackjack", "slots", "roulette", "poker", "money tower",
-                                       "gm", "chicken fight", "heads or tail", "higher or lower", "heist")]
-
 def make_bonus(kind, value, minutes, role):
     """None = no bonus, False = bad input."""
     if not kind:
@@ -552,34 +687,31 @@ async def not_owner(i):
     await eph(i, "רק לבעלים.")
     return True
 
-@bot.tree.command(name="קביעת-משימות", description="הוספת משימה למאגר היומי")
-@app_commands.choices(סוג=KINDS, בונוס=BONUS, משחק=GAMES)
-@app_commands.describe(יעד="כמה צריך, למשל 10 או 5m", מזומן="למשל 500k", ערך="מזל: 2 | אחוזים: 25 | מזומן: סכום")
-async def s_mission(i: discord.Interaction, סוג: app_commands.Choice[str], יעד: str, מזומן: str,
-                    נקודות: app_commands.Range[int, 0, 1000000], משחק: app_commands.Choice[str] = None,
-                    בונוס: app_commands.Choice[str] = None, ערך: float = 0.0,
-                    דקות: app_commands.Range[int, 1, 1440] = 30, רול: discord.Role = None):
+@bot.tree.command(name="קביעת-משימות", description="כותבים במילים מה המשימה ומה הפרס")
+@app_commands.describe(משימה="מה צריך לעשות? למשל: לשדוד עשר מיליון עצם",
+                       פרס="מה מקבלים? למשל: חצי מיליון, 20 נקודות, כסף כפול 15 דקות")
+async def s_mission(i: discord.Interaction, משימה: str, פרס: str):
     if await not_owner(i):
         return
     T = day()
-    n, cash, x = parse_amount(יעד, 0), parse_amount(מזומן, 0), make_bonus(בונוס, ערך, דקות, רול)
-    if not n or n <= 0 or cash is None or cash < 0 or x is False:
-        return await eph(i, "אחד הערכים לא תקין.")
+    mis, prize = parse_mission(משימה), parse_prize(פרס)
+    if not mis:
+        return await eph(i, "לא הבנתי את **המשימה**. כותבים פעולה ומספר אחד, למשל:\n"
+                            "• לשדוד 10 מיליון עצם\n• לנצח 5 פעמים בבלאק ג'ק\n• להמר חצי מיליון\n• לעבוד 3 פעמים")
+    if not prize:
+        return await eph(i, "לא הבנתי את **הפרס**. אפשר כסף, נקודות ובונוס אחד, למשל:\n"
+                            "• מיליון ו-20 נקודות\n• 500 אלף, מזל פי 2 ל-20 דקות\n• 30 נקודות, 25% רווח")
     if len(T["custom"]) >= 25:
         return await eph(i, "יש כבר 25 משימות, תמחק אחת.")
-    k, g = סוג.value, ""
-    if משחק and k in ("play", "win"):
-        k, g = "g" + k, משחק.value
-    label = {"play": "שחק {n} משחקים", "win": "נצח {n} משחקים", "gplay": f"שחק {{n}} משחקי {g}",
-             "gwin": f"נצח {{n}} משחקי {g}", "bet": "הימר בסך הכל {n}", "profit": "הרוויח {n} רווח נקי",
-             "work": "עבוד {n} פעמים", "crime": "בצע {n} פשעים", "rob": "שדוד {n} פעמים"}[k]
+    k, g, n, label = mis
+    cash, pts, x = prize
     T["cn"] += 1
-    p = [f"c{T['cn']}", k, g, n, label, cash, נקודות, x]
+    p = [f"c{T['cn']}", k, g, n, label, cash, pts, x]
     T["custom"].append(p)
     m = mission_dict(p)
     T["missions"].append(m)
     save()
-    await eph(i, f"**{m['t']}**\n{rew_text(m)}", "המשימה נוספה")
+    await eph(i, f"🎯 **המשימה:** {m['t']}\n{rew_text(m)}", "המשימה נוספה")
 
 @bot.tree.command(name="מחיקת-משימה", description="מחיקת משימה מהמאגר")
 async def s_del_mission(i: discord.Interaction, משימה: str):
@@ -643,7 +775,7 @@ async def s_chal(i: discord.Interaction, סוג: app_commands.Choice[str], יע�
                  נקודות: app_commands.Range[int, 0, 1000000], מזומן: str):
     if await not_owner(i):
         return
-    n, cash = parse_amount(יעד, 0), parse_amount(מזומן, 0)
+    n, cash = num(יעד), num(מזומן)
     if not n or n <= 0 or cash is None or cash < 0:
         return await eph(i, "אחד הערכים לא תקין.")
     T = day()
