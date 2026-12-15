@@ -435,13 +435,21 @@ async def h_missions(i):
     e.set_footer(text=f"הושלמו {done_n} מתוך {len(T['missions'])}")
     await i.response.send_message(embed=e, ephemeral=True)
 
+RLM = "\u200f"      # גורם לשורה להיצמד לימין
+# כדי להשתמש במדליות המיוחדות: מעלים את 3 התמונות כאימוג׳ים לשרת (הגדרות שרת > אימוג׳י),
+# כותבים בצ׳אט \:medal1: ושולחים, ומעתיקים את מה שמופיע (בצורה <:medal1:123456789>) במקום האימוג׳י
+MEDALS = ["🥇", "🥈", "🥉"]
+
 async def h_top(i):
     month = day()["month"]
     rank = sorted(tm()["teams"].values(), key=lambda t: month_points(t, month), reverse=True)[:10]
-    lines = [f"**{n}. {t['name']}**  ⭐ {month_points(t, month)}\n" + " ".join(f"<@{m}>" for m in t["members"])
-             for n, t in enumerate(rank, 1)]
-    prizes = " / ".join(fmt(p) for p in MONTH_PRIZES)
-    await eph(i, ("\n\n".join(lines) or "אין קבוצות עדיין.") + f"\n\nפרסים בסוף החודש: {prizes}", "מובילים")
+    lines = []
+    for n, t in enumerate(rank):
+        icon = MEDALS[n] if n < 3 else "⭐"
+        members = " ".join(f"<@{m}>" for m in t["members"])
+        lines.append(f"{RLM}{icon} **{t['name']}**  ·  {month_points(t, month)} נקודות\n{RLM}{members}")
+    text = "\n\n".join(lines) or f"{RLM}אין קבוצות עדיין."
+    await i.response.send_message(embed=emb("🏆 מובילים", text), ephemeral=True)
 
 KIND_EMOJI = {"luck": "🍀", "boost": "📈", "cb": "🛡️", "cash": "💰", "role": "🎭"}
 
@@ -531,7 +539,7 @@ class TmBtn(discord.ui.Button):
     async def callback(self, i):
         day()
         tm()["guild"] = i.guild_id
-        if self.custom_id != "tm:create" and not user_team(i.user.id)[1]:
+        if self.custom_id not in ("tm:create", "tm:more", "tm:top") and not user_team(i.user.id)[1]:
             return await eph(i, "אתה לא בקבוצה. תפתח אחת או תחכה להזמנה.")
         await self.handler(i)
 
