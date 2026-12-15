@@ -9,23 +9,7 @@ DAILY_MIN, DAILY_MAX = 3, 7                           # כמה משימות מו
 CHAL_PTS, CHAL_CASH = 250, 5_000_000
 
 # id, kind, game, target, text, cash, points, bonus (kind, value, minutes)
-POOL = [
-    ("play",  "play",  "",              10,        "שחק {n} משחקים",                 300_000, 10, None),
-    ("win",   "win",   "",              5,         "נצח {n} משחקים",                 600_000, 15, ("boost", 10, 15)),
-    ("bet",   "bet",   "",              5_000_000, "הימר בסך הכל {n} עצם",           500_000, 15, None),
-    ("profit","profit","",              3_000_000, "הרוויח {n} עצם רווח נקי",        1_000_000, 20, ("luck", 1.5, 20)),
-    ("mines", "gplay", "mines",         4,         "שחק {n} משחקי Mines",            400_000, 10, None),
-    ("bj",    "gwin",  "blackjack",     3,         "נצח {n} משחקי בלאק ג'ק",         700_000, 15, None),
-    ("slots", "gplay", "slots",         8,         "סובב את הסלוטס {n} פעמים",       400_000, 10, None),
-    ("rl",    "gplay", "roulette",      3,         "שחק {n} סיבובי רולטה",           400_000, 10, None),
-    ("poker", "gplay", "poker",         2,         "שחק {n} משחקי פוקר",             500_000, 12, ("boost", 10, 15)),
-    ("mt",    "gplay", "money tower",   3,         "שחק {n} פעמים במגדל הכסף",       500_000, 12, None),
-    ("gm",    "gplay", "gm",            3,         "שחק {n} משחקי Gold Mines",       500_000, 12, None),
-    ("cf",    "gwin",  "chicken fight", 3,         "נצח {n} קרבות תרנגולים",         500_000, 12, None),
-    ("work",  "work",  "",              3,         "עבוד {n} פעמים",                 300_000, 8, None),
-    ("crime", "crime", "",              2,         "בצע {n} פשעים",                  400_000, 10, None),
-    ("rob",   "rob",   "",              1,         "שדוד שחקן בהצלחה",               800_000, 15, ("luck", 1.5, 15)),
-]
+POOL = []          # אין משימות מובנות: רק מה שנוצר ב-/קביעת-משימות
 SHOP = [
     {"e": "🍀", "n": "מזל קבוצתי",   "p": 150, "k": "luck",  "v": 1.5,       "m": 30},
     {"e": "📈", "n": "רווח מוגבר",   "p": 200, "k": "boost", "v": 10,        "m": 30},
@@ -78,6 +62,9 @@ def pay_month(month):
 def day():
     T = tm()
     t = today_key()
+    ids = {p[0] for p in all_pool()}
+    if any(m["id"] not in ids for m in T.get("missions", [])):
+        T["missions"] = [m for m in T["missions"] if m["id"] in ids]
     if T.get("day") != t:
         T.update(day=t, prog={}, done={}, missions=pick_missions())
         if T.get("month") != t[:7]:
@@ -416,21 +403,23 @@ async def h_leave(i):
 
 def bar(have, need, size=10):
     full = int(size * have / need) if need else size
-    return "🟩" * full + "⬛" * (size - full)
+    return "▰" * full + "▱" * (size - full)
 
 async def h_missions(i):
     T = day()
     u = str(i.user.id)
     done, prog = T["done"].get(u, []), T["prog"].get(u, {})
-    e = discord.Embed(title="📋 המשימות של היום", color=TM_COLOR,
-                      description="עושים משימות, הנקודות הולכות לקבוצה.\nהמשימות מתחלפות כל יום בחצות.")
+    e = discord.Embed(title="✦ המשימות של היום ✦", color=TM_COLOR,
+                      description=f"{RLM}הנקודות הולכות לקבוצה, והמשימות מתחלפות כל יום בחצות.")
     if not T["missions"]:
-        e.description = "אין משימות היום."
+        e.description = f"{RLM}אין משימות היום."
     for m in T["missions"][:25]:
         ok = m["id"] in done
         have = m["n"] if ok else min(prog.get(m["id"], 0), m["n"])
-        e.add_field(name=f"{'✅' if ok else '🎯'} {m['t']}",
-                    value=f"{bar(have, m['n'])}  `{fmt(have)}/{fmt(m['n'])}`\n{rew_text(m)}", inline=False)
+        pct = int(100 * have / m["n"]) if m["n"] else 100
+        status = "✔ הושלם" if ok else f"{pct}%"
+        e.add_field(name=f"{'✔' if ok else '◆'} {m['t']}",
+                    value=f"{bar(have, m['n'])}  {status}  ·  `{fmt(have)}/{fmt(m['n'])}`", inline=False)
     done_n = sum(1 for m in T["missions"] if m["id"] in done)
     e.set_footer(text=f"הושלמו {done_n} מתוך {len(T['missions'])}")
     await i.response.send_message(embed=e, ephemeral=True)
@@ -522,11 +511,15 @@ async def h_shop(i):
 async def h_chal(i):
     c = chal()
     tid, _ = user_team(i.user.id)
-    text = f"**{c['t']}**\nפרס: ⭐ {c.get('pts', CHAL_PTS)} + 💰 {fmt(c.get('cash', CHAL_CASH))} לכל מי שתרם"
+    e = discord.Embed(title="✦ האתגר השבועי ✦", color=TM_COLOR, description=f"{RLM}**{c['t']}**")
     if tid:
-        have = min(sum(c["prog"].get(tid, {}).values()), c["n"])
-        text += "\n\n" + ("✅ הושלם" if tid in c["done"] else f"`{fmt(have)}/{fmt(c['n'])}`")
-    await eph(i, text, "אתגר שבועי")
+        if tid in c["done"]:
+            e.add_field(name="✔ הושלם", value=bar(1, 1), inline=False)
+        else:
+            have = min(sum(c["prog"].get(tid, {}).values()), c["n"])
+            e.add_field(name=f"{int(100 * have / c['n'])}%", value=f"{bar(have, c['n'])}  `{fmt(have)}/{fmt(c['n'])}`",
+                        inline=False)
+    await i.response.send_message(embed=e, ephemeral=True)
 
 # ---------- the public panel ----------
 # התמונה עצמה נמצאת בסוף הקובץ (BANNER_B64)
