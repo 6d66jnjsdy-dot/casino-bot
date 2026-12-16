@@ -444,13 +444,13 @@ async def h_top(i):
         members = " ".join(f"<@{m}>" for m in t["members"])
         lines.append(f"{RLM}{icon} **{t['name']}**  ·  {month_points(t, month)} נקודות\n{RLM}{members}")
     text = "\n\n".join(lines) or f"{RLM}אין קבוצות עדיין."
-    await i.response.send_message(embed=emb("🏆 מובילים", text), ephemeral=True)
+    await i.response.send_message(embed=emb(f"{emo('top', '🏆')} מובילים", text), ephemeral=True)
 
 KIND_EMOJI = {"luck": "🍀", "boost": "📈", "cb": "🛡️", "cash": "💰", "role": "🎭"}
 
 def shop_embed(t, sel=None, note=None):
     items = shop_items()
-    e = discord.Embed(title="🛒 חנות קבוצתית", color=TM_COLOR)
+    e = discord.Embed(title=f"{emo('shop', '🛒')} חנות קבוצתית", color=TM_COLOR)
     e.description = f"⭐ **לקבוצה יש {t.get('pts', 0)} נקודות**\nבוחרים פריט מהרשימה ולוחצים על קנייה."
     if note:
         e.description = note + "\n\n" + e.description
@@ -534,7 +534,7 @@ def emo(name, default):
     """אימוג׳ מותאם מהשרת לפי שם, ואם לא נמצא האימוג׳ הרגיל."""
     return discord.utils.get(bot.emojis, name=name) or default
 
-CUSTOM_EMOJI = {"create": "team", "missions": "tasks", "more": "more"}          # כפתור -> שם האימוג׳ בשרת
+CUSTOM_EMOJI = {"create": "team", "missions": "tasks", "more": "more", "top": "top", "leave": "leave", "shop": "shop", "team": "teeam"}          # כפתור -> שם האימוג׳ בשרת
 
 class TmBtn(discord.ui.Button):
     def __init__(self, key, label, emoji, handler):
@@ -579,13 +579,13 @@ PANEL_TEXT = """אספו את החבר׳ה, עושים משימות ביחד ו�
 🔥 **אתגר שבועי** - מטרה אחת גדולה לכל הקבוצה, שווה מאוד
 
 **ובכפתור {more} עוד:**
-👥 **הקבוצה שלי** - מי המתנשנשים שאיתכם וכמה נקודות יש
-🏆 **מובילים** - מי המניאקים שחורשים החודש (ל-3 הראשונות יש פרסים)
-🛒 **חנות קבוצתית** - כולם יכולים לקנות עם הנקודות שהרוויחו
-🚪 **עזיבת הקבוצה** - נמאס מהכלבים? צאו צאו בלחיצה אחת!"""
+{myteam} **הקבוצה שלי** - מי המתנשנשים שאיתכם וכמה נקודות יש
+{top} **מובילים** - מי המניאקים שחורשים החודש (ל-3 הראשונות יש פרסים)
+{shop} **חנות קבוצתית** - כולם יכולים לקנות עם הנקודות שהרוויחו
+{leave} **עזיבת הקבוצה** - נמאס מהכלבים? צאו צאו בלחיצה אחת!"""
 
 def panel_kwargs():
-    e = emb("משימות קבוצתיות", PANEL_TEXT.format(max=TM_MAX, create=emo("team", "➕"), missions=emo("tasks", "📋"), more=emo("more", "📂")))
+    e = emb("משימות קבוצתיות", PANEL_TEXT.format(max=TM_MAX, create=emo("team", "➕"), missions=emo("tasks", "📋"), more=emo("more", "📂"), top=emo("top", "🏆"), leave=emo("leave", "🚪"), shop=emo("shop", "🛒"), myteam=emo("teeam", "👥")))
     e.set_image(url="attachment://banner.jpg")
     img = discord.File(io.BytesIO(base64.b64decode(BANNER_B64)), filename="banner.jpg")
     return {"embed": e, "view": MainPanel(), "file": img}
