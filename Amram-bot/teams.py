@@ -450,7 +450,7 @@ KIND_EMOJI = {"luck": "🍀", "boost": "📈", "cb": "🛡️", "cash": "💰", 
 
 def shop_embed(t, sel=None, note=None):
     items = shop_items()
-    e = discord.Embed(title=f"{emo('shop', '🛒')} חנות קבוצתית", color=TM_COLOR)
+    e = discord.Embed(title=f"{emo('shop', '🛒')} חנות", color=TM_COLOR)
     e.description = f"⭐ **לקבוצה יש {t.get('pts', 0)} נקודות**\nבוחרים פריט מהרשימה ולוחצים על קנייה."
     if note:
         e.description = note + "\n\n" + e.description
@@ -552,7 +552,7 @@ class TmBtn(discord.ui.Button):
 
 # הכפתורים שנפתחים אחרי לחיצה על "עוד"
 MORE = [("team", "הקבוצה שלי", "👥", h_team), ("top", "מובילים", "🏆", h_top),
-        ("shop", "חנות קבוצתית", "🛒", h_shop), ("leave", "עזיבת קבוצה", "🚪", h_leave)]
+        ("shop", "חנות", "🛒", h_shop), ("leave", "עזיבת קבוצה", "🚪", h_leave)]
 
 class MoreView(discord.ui.View):
     def __init__(self):
@@ -581,7 +581,7 @@ PANEL_TEXT = """אספו את החבר׳ה, עושים משימות ביחד ו�
 **ובכפתור {more} עוד:**
 {myteam} **הקבוצה שלי** - מי המתנשנשים שאיתכם וכמה נקודות יש
 {top} **מובילים** - מי המניאקים שחורשים החודש (ל-3 הראשונות יש פרסים)
-{shop} **חנות קבוצתית** - כולם יכולים לקנות עם הנקודות שהרוויחו
+{shop} **חנות** - כולם יכולים לקנות עם הנקודות שהרוויחו
 {leave} **עזיבת הקבוצה** - נמאס מהכלבים? צאו צאו בלחיצה אחת!"""
 
 def panel_kwargs():
