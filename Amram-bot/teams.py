@@ -12,10 +12,10 @@ CHAL_PTS, CHAL_CASH = 250, 5_000_000
 POOL = []          # אין משימות מובנות: רק מה שנוצר ב-/קביעת-משימות
 SHOP = [
     {"e": "🍀", "n": "מזל קבוצתי",   "p": 150, "k": "luck",  "v": 1.5,       "m": 30},
-    {"e": "📈", "n": "רווח מוגבר",   "p": 200, "k": "boost", "v": 10,        "m": 30},
-    {"e": "💸", "n": "כסף כפול",     "p": 350, "k": "boost", "v": 100,       "m": 15},
-    {"e": "🛡️", "n": "ביטוח הפסדים", "p": 150, "k": "cb",    "v": 15,        "m": 30},
-    {"e": "💰", "n": "מענק קבוצתי",  "p": 400, "k": "cash",  "v": 3_000_000, "m": 0},
+    {"e": "📈", "n": "בונוס על ניצחונות",   "p": 200, "k": "boost", "v": 10,        "m": 30},
+    {"e": "💸", "n": "הכפלת כסף",     "p": 350, "k": "boost", "v": 100,       "m": 15},
+    {"e": "🛡️", "n": "החזר על הפסדים", "p": 150, "k": "cb",    "v": 15,        "m": 30},
+    {"e": "💰", "n": "כסף לכולם",  "p": 400, "k": "cash",  "v": 3_000_000, "m": 0},
 ]
 CHALS = {"twin": (60, "לנצח יחד {n} משחקים"), "tbet": (300_000_000, "להמר יחד {n}"),
          "tmis": (15, "להשלים יחד {n} משימות")}
@@ -28,8 +28,14 @@ def tm():
         T.setdefault(k, v)
     return T
 
+RENAMED = {"רווח מוגבר": "בונוס על ניצחונות", "כסף כפול": "הכפלת כסף",
+           "ביטוח הפסדים": "החזר על הפסדים", "מענק קבוצתי": "כסף לכולם"}
+
 def shop_items():
-    return tm().setdefault("shop", [dict(x) for x in SHOP])
+    items = tm().setdefault("shop", [dict(x) for x in SHOP])
+    for it in items:                      # שמות ישנים שכבר נשמרו
+        it["n"] = RENAMED.get(it["n"], it["n"])
+    return items
 
 def all_pool():
     return POOL + [tuple(c) for c in tm()["custom"]]
@@ -130,12 +136,12 @@ def reward_text(k, v, m):
     if k == "luck":
         return f"🍀 מזל x{v:g} ל-{m} דק׳"
     if k == "boost":
-        return f"💸 כסף כפול ל-{m} דק׳" if v == 100 else f"📈 רווח x{1 + v / 100:g} ל-{m} דק׳"
+        return f"💸 הכפלת כסף ל-{m} דק׳" if v == 100 else f"📈 כל ניצחון משלם x{1 + v / 100:g} ל-{m} דק׳"
     if k == "cb":
-        return f"🛡️ החזר {v:g}% מהפסד ל-{m} דק׳"
+        return f"🛡️ מחזיר {v:g}% מכל הפסד ל-{m} דק׳"
     if k == "role":
         return f"🎭 רול <@&{int(v)}>"
-    return f"💰 {fmt(v)}"
+    return f"💰 {fmt(v)} לכל חבר בקבוצה"
 
 def rew_text(m):
     parts = []
@@ -524,8 +530,16 @@ async def h_chal(i):
 # ---------- the public panel ----------
 # התמונה עצמה נמצאת בסוף הקובץ (BANNER_B64)
 
+def emo(name, default):
+    """אימוג׳ מותאם מהשרת לפי שם, ואם לא נמצא האימוג׳ הרגיל."""
+    return discord.utils.get(bot.emojis, name=name) or default
+
+CUSTOM_EMOJI = {"create": "team"}          # כפתור -> שם האימוג׳ בשרת
+
 class TmBtn(discord.ui.Button):
     def __init__(self, key, label, emoji, handler):
+        if key in CUSTOM_EMOJI:
+            emoji = emo(CUSTOM_EMOJI[key], emoji)
         super().__init__(label=label, emoji=emoji, style=GREY, custom_id=f"tm:{key}")
         self.handler = handler
 
@@ -560,7 +574,7 @@ class MainPanel(discord.ui.View):
 
 PANEL_TEXT = """אספו את החבר׳ה, עושים משימות ביחד ומטפסים לראש הטבלה 💪
 
-➕ **יצירת קבוצה** - פותחים קבוצה ומזמינים עד {max} חברים
+{create} **יצירת קבוצה** - פותחים קבוצה ומזמינים עד {max} חברים
 📋 **משימות יומיות** - משימות חדשות כל יום, כסף ונקודות על כל אחת
 🔥 **אתגר שבועי** - מטרה אחת גדולה לכל הקבוצה, שווה מאוד
 
@@ -571,7 +585,7 @@ PANEL_TEXT = """אספו את החבר׳ה, עושים משימות ביחד ו�
 🚪 **עזיבת הקבוצה** - נמאס מהכלבים? צאו צאו בלחיצה אחת!"""
 
 def panel_kwargs():
-    e = emb("משימות קבוצתיות", PANEL_TEXT.format(max=TM_MAX))
+    e = emb("משימות קבוצתיות", PANEL_TEXT.format(max=TM_MAX, create=emo("team", "➕")))
     e.set_image(url="attachment://banner.jpg")
     img = discord.File(io.BytesIO(base64.b64decode(BANNER_B64)), filename="banner.jpg")
     return {"embed": e, "view": MainPanel(), "file": img}
@@ -689,7 +703,7 @@ def parse_prize(text, role_id=None):
     bonuses = []
     if role_id:
         bonuses.append(["role", int(role_id), 0])
-    if take(r"כסף כפול|דאבל|double"):
+    if take(r"כסף כפול|הכפלת כסף|דאבל|double"):
         bonuses.append(["boost", 100, minutes])
     has_luck, has_multi = re.search(LUCK, t), re.search(MULTI, t)
     lv = take(num_ + r" *(?:" + LUCK + ")") or take("(?:" + LUCK + r") *" + num_) if has_luck else None
@@ -722,7 +736,7 @@ def parse_prize(text, role_id=None):
     return cash, points, bonuses[0] if bonuses else None
 
 PRIZE_HELP = ("דוגמאות לפרס:\n• מיליון ו-20 נקודות\n• 1.5luck ל-20 דקות (מזל פי 1.5)\n• 1.5multi ל-30 דקות (רווח פי 1.5)\n"
-              "• כסף כפול ל-15 דקות\n• 500 אלף\n• ביטוח 15%\nאפשר בונוס אחד בלבד.")
+              "• הכפלת כסף ל-15 דקות\n• 500 אלף\n• החזר 15% מהפסד\nאפשר בונוס אחד בלבד.")
 
 # ---------- owner slash commands ----------
 Ch = app_commands.Choice
