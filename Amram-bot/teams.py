@@ -534,7 +534,7 @@ def emo(name, default):
     """אימוג׳ מותאם מהשרת לפי שם, ואם לא נמצא האימוג׳ הרגיל."""
     return discord.utils.get(bot.emojis, name=name) or default
 
-CUSTOM_EMOJI = {"create": "team", "missions": "tasks", "more": "more", "top": "top", "leave": "leave", "shop": "shop", "team": "teeam"}          # כפתור -> שם האימוג׳ בשרת
+CUSTOM_EMOJI = {"create": "team", "missions": "tasks", "more": "more", "top": "top", "leave": "leave", "shop": "shop", "team": "teeam", "chal": "fire"}          # כפתור -> שם האימוג׳ בשרת
 
 class TmBtn(discord.ui.Button):
     def __init__(self, key, label, emoji, handler):
@@ -576,7 +576,7 @@ PANEL_TEXT = """אספו את החבר׳ה, עושים משימות ביחד ו�
 
 {create} **יצירת קבוצה** - פותחים קבוצה ומזמינים עד {max} חברים
 {missions} **משימות יומיות** - משימות חדשות כל יום, כסף ונקודות על כל אחת
-🔥 **אתגר שבועי** - מטרה אחת גדולה לכל הקבוצה, שווה מאוד
+{fire} **אתגר שבועי** - מטרה אחת גדולה לכל הקבוצה, שווה מאוד
 
 **ובכפתור {more} עוד:**
 {myteam} **הקבוצה שלי** - מי המתנשנשים שאיתכם וכמה נקודות יש
@@ -585,7 +585,7 @@ PANEL_TEXT = """אספו את החבר׳ה, עושים משימות ביחד ו�
 {leave} **עזיבת הקבוצה** - נמאס מהכלבים? צאו צאו בלחיצה אחת!"""
 
 def panel_kwargs():
-    e = emb("משימות קבוצתיות", PANEL_TEXT.format(max=TM_MAX, create=emo("team", "➕"), missions=emo("tasks", "📋"), more=emo("more", "📂"), top=emo("top", "🏆"), leave=emo("leave", "🚪"), shop=emo("shop", "🛒"), myteam=emo("teeam", "👥")))
+    e = emb("משימות קבוצתיות", PANEL_TEXT.format(max=TM_MAX, create=emo("team", "➕"), missions=emo("tasks", "📋"), more=emo("more", "📂"), top=emo("top", "🏆"), leave=emo("leave", "🚪"), shop=emo("shop", "🛒"), myteam=emo("teeam", "👥"), fire=emo("fire", "🔥")))
     e.set_image(url="attachment://banner.jpg")
     img = discord.File(io.BytesIO(base64.b64decode(BANNER_B64)), filename="banner.jpg")
     return {"embed": e, "view": MainPanel(), "file": img}
